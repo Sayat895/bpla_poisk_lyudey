@@ -219,5 +219,17 @@ marimo/_static/
 marimo/_lsp/
 __marimo__/
 
+# Python project outputs
+__pycache__/
+*.py[cod]
+.venv/
+weights/
+runs/
+/output_images/
+/report.csv
+SARD/
+
 # Streamlit
 .streamlit/secrets.toml
+
+.cache/

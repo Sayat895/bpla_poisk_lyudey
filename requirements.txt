@@ -1,0 +1,12 @@
+﻿ultralytics
+sahi
+opencv-python
+pandas
+numpy
+torch
+onnx
+onnxruntime
+tqdm
+pyyaml
+torchvision
+python-pptx
