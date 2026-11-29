@@ -1,0 +1,24 @@
+{
+  "pt": {
+    "conf": 0.5,
+    "images": 198,
+    "frames_with_people": 175,
+    "detections": 401,
+    "mean_ms": 146.6
+  },
+  "pt_low_conf": {
+    "conf": 0.25,
+    "images": 198,
+    "frames_with_people": 198,
+    "detections": 913,
+    "mean_ms": 174.7
+  },
+  "onnx_cpu": {
+    "conf": 0.5,
+    "images": 198,
+    "frames_with_people": 175,
+    "detections": 401,
+    "mean_ms": 895.2,
+    "different_per_image_counts_vs_pt": 2
+  }
+}

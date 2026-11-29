@@ -2,10 +2,12 @@
 from __future__ import annotations
 
 import argparse
+import json
 import shutil
 from pathlib import Path
 
 from ultralytics import YOLO
+import yaml
 
 
 def main() -> None:
@@ -20,13 +22,19 @@ def main() -> None:
     args = parser.parse_args()
     if not args.data.is_file():
         parser.error(f"Не найден файл конфигурации: {args.data}")
+    try:
+        data_config = yaml.safe_load(args.data.read_text(encoding="utf-8-sig"))
+    except (OSError, yaml.YAMLError) as exc:
+        parser.error(f"Не удалось прочитать data.yaml: {exc}")
+    if not isinstance(data_config, dict) or not data_config.get("test"):
+        parser.error("В data.yaml укажите отдельную папку test для итоговой проверки")
     if args.epochs < 1 or args.imgsz < 32 or args.batch < 1:
         parser.error("epochs, imgsz и batch должны быть положительными (imgsz >= 32)")
 
     model = YOLO("yolo11s.pt")
     train_args = dict(
         data=str(args.data.resolve()), epochs=args.epochs, imgsz=args.imgsz,
-        batch=args.batch, project=str(args.project), name=args.name, exist_ok=True,
+        batch=args.batch, project=str(args.project.resolve()), name=args.name, exist_ok=True,
         degrees=90.0, fliplr=0.5, flipud=0.5,
         hsv_s=0.7, hsv_v=0.4,  # цветовые изменения имитируют освещение/облачность
         close_mosaic=10, workers=4, save=True, plots=True,
@@ -51,6 +59,30 @@ def main() -> None:
     if exported_path.resolve() != onnx_target.resolve():
         shutil.copy2(exported_path, onnx_target)
     print(f"ONNX-модель: {onnx_target.resolve()}")
+
+    # Итоговые метрики считаются на тестовой части, которая не использовалась при обучении.
+    val_args = dict(
+        data=str(args.data.resolve()), split="test", imgsz=args.imgsz,
+        project=str(args.project.resolve()), name=f"{args.name}_test", exist_ok=True,
+        workers=4, plots=True,
+    )
+    if args.device:
+        val_args["device"] = args.device
+    metrics = best_model.val(**val_args)
+    test_images_dir = args.data.parent / str(data_config["test"])
+    test_image_count = sum(1 for path in test_images_dir.iterdir() if path.suffix.lower() in {".jpg", ".jpeg", ".png"})
+    test_metrics = {
+        "precision": float(metrics.box.mp),
+        "recall": float(metrics.box.mr),
+        "map50": float(metrics.box.map50),
+        "map50_95": float(metrics.box.map),
+        "images": test_image_count,
+        "instances": int(metrics.nt_per_class.sum()),
+    }
+    metrics_path = weights_dir / "metrics_test.json"
+    metrics_path.write_text(json.dumps(test_metrics, ensure_ascii=False, indent=2), encoding="utf-8")
+    print(f"Метрики теста: {json.dumps(test_metrics, ensure_ascii=False)}")
+    print(f"Файл метрик: {metrics_path.resolve()}")
 
 
 if __name__ == "__main__":

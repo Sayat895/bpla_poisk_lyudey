@@ -233,3 +233,7 @@ SARD/
 .streamlit/secrets.toml
 
 .cache/
+
+yolo11s.pt
+
+results/SARD_final/predictions/

@@ -12,7 +12,9 @@ IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png"}
 
 def find_images(root: Path) -> list[Path]:
     """Рекурсивно находит изображения в папке."""
-    return sorted(p for p in root.rglob("*") if p.is_file() and p.suffix.lower() in IMAGE_EXTENSIONS)
+    # В корне проекта могут лежать исходные архивы; анализируем только YOLO-папку images/.
+    image_root = root / "images" if (root / "images").is_dir() else root
+    return sorted(p for p in image_root.rglob("*") if p.is_file() and p.suffix.lower() in IMAGE_EXTENSIONS)
 
 
 def label_path(image: Path, dataset_root: Path) -> Path:
