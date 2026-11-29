@@ -1,0 +1,351 @@
+"""Оконная оболочка для запуска детектора из VS Code."""
+from __future__ import annotations
+
+import base64
+import os
+import queue
+import subprocess
+import sys
+import threading
+import time
+import tkinter as tk
+from pathlib import Path
+from tkinter import filedialog, messagebox, ttk
+
+import cv2
+
+
+ROOT = Path(__file__).resolve().parents[1]
+IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png"}
+
+
+class DetectionApp:
+    """Окно для выбора снимков, запуска детекции и просмотра результатов."""
+
+    def __init__(self, root: tk.Tk) -> None:
+        self.root = root
+        self.root.title("Поисковый отряд — поиск людей на снимках")
+        self.root.geometry("1120x760")
+        self.root.minsize(900, 650)
+
+        self.input_dir = tk.StringVar()
+        self.weights = tk.StringVar(value=str(ROOT / "weights" / "best.pt"))
+        self.confidence = tk.StringVar(value="0.5")
+        self.tile_size = tk.StringVar(value="640")
+        self.overlap = tk.StringVar(value="0.2")
+        self.output_dir = tk.StringVar(value=str(ROOT / "output_images"))
+        self.report_path = tk.StringVar(value=str(ROOT / "report.csv"))
+        self.device = tk.StringVar(value="Авто")
+
+        self.events: queue.Queue[tuple[str, object]] = queue.Queue()
+        self.process: subprocess.Popen[str] | None = None
+        self.worker: threading.Thread | None = None
+        self.started_at = 0.0
+        self.preview_image: tk.PhotoImage | None = None
+
+        self._build_ui()
+        self.root.after(100, self._read_events)
+
+    def _build_ui(self) -> None:
+        """Создаёт поля настройки, журнал и панель просмотра кадров."""
+        style = ttk.Style()
+        if "vista" in style.theme_names():
+            style.theme_use("vista")
+        style.configure("Title.TLabel", font=("Segoe UI", 19, "bold"), foreground="#172b45")
+        style.configure("Hint.TLabel", font=("Segoe UI", 10), foreground="#5b6a7b")
+        style.configure("Run.TButton", font=("Segoe UI", 10, "bold"), padding=(12, 7))
+
+        outer = ttk.Frame(self.root, padding=18)
+        outer.pack(fill="both", expand=True)
+        outer.columnconfigure(0, weight=1)
+        outer.rowconfigure(3, weight=1)
+
+        ttk.Label(outer, text="Поисковый отряд", style="Title.TLabel").grid(row=0, column=0, sticky="w")
+        ttk.Label(
+            outer,
+            text="Выберите снимки и веса модели. Результаты появятся здесь после обработки.",
+            style="Hint.TLabel",
+        ).grid(row=1, column=0, sticky="w", pady=(4, 14))
+
+        settings = ttk.LabelFrame(outer, text="Настройки обработки", padding=12)
+        settings.grid(row=2, column=0, sticky="ew")
+        settings.columnconfigure(1, weight=1)
+        settings.columnconfigure(3, weight=1)
+        self._path_row(settings, 0, "Папка со снимками", self.input_dir, self._choose_input)
+        self._path_row(settings, 1, "Веса модели", self.weights, self._choose_weights)
+        self._path_row(settings, 2, "Папка с результатом", self.output_dir, self._choose_output)
+        self._path_row(settings, 3, "CSV-отчёт", self.report_path, self._choose_report)
+
+        ttk.Label(settings, text="Уверенность").grid(row=4, column=0, sticky="w", pady=(10, 0))
+        ttk.Entry(settings, textvariable=self.confidence, width=12).grid(row=4, column=1, sticky="w", pady=(10, 0))
+        ttk.Label(settings, text="Размер тайла").grid(row=4, column=2, sticky="w", padx=(16, 0), pady=(10, 0))
+        ttk.Entry(settings, textvariable=self.tile_size, width=12).grid(row=4, column=3, sticky="w", pady=(10, 0))
+        ttk.Label(settings, text="Перекрытие").grid(row=5, column=0, sticky="w", pady=(8, 0))
+        ttk.Entry(settings, textvariable=self.overlap, width=12).grid(row=5, column=1, sticky="w", pady=(8, 0))
+        ttk.Label(settings, text="Устройство").grid(row=5, column=2, sticky="w", padx=(16, 0), pady=(8, 0))
+        ttk.Combobox(
+            settings, textvariable=self.device, values=("Авто", "GPU 0", "CPU"),
+            state="readonly", width=10,
+        ).grid(row=5, column=3, sticky="w", pady=(8, 0))
+
+        actions = ttk.Frame(outer)
+        actions.grid(row=3, column=0, sticky="ew", pady=(14, 8))
+        actions.columnconfigure(0, weight=1)
+        self.run_button = ttk.Button(actions, text="Запустить поиск", style="Run.TButton", command=self._start)
+        self.run_button.pack(side="left")
+        self.cancel_button = ttk.Button(actions, text="Остановить", command=self._cancel, state="disabled")
+        self.cancel_button.pack(side="left", padx=(8, 0))
+        ttk.Button(actions, text="Открыть папку с результатом", command=self._open_output).pack(side="right")
+        ttk.Button(actions, text="Открыть CSV", command=self._open_report).pack(side="right", padx=(0, 8))
+
+        self.progress = ttk.Progressbar(outer, mode="determinate", maximum=100)
+        self.progress.grid(row=4, column=0, sticky="ew", pady=(0, 8))
+
+        body = ttk.Panedwindow(outer, orient="horizontal")
+        body.grid(row=5, column=0, sticky="nsew")
+        outer.rowconfigure(5, weight=1)
+        log_frame = ttk.LabelFrame(body, text="Ход обработки", padding=8)
+        preview_frame = ttk.LabelFrame(body, text="Найденные кадры", padding=8)
+        body.add(log_frame, weight=3)
+        body.add(preview_frame, weight=2)
+
+        log_frame.rowconfigure(0, weight=1)
+        log_frame.columnconfigure(0, weight=1)
+        self.log = tk.Text(log_frame, height=12, wrap="word", state="disabled", font=("Consolas", 9))
+        scrollbar = ttk.Scrollbar(log_frame, orient="vertical", command=self.log.yview)
+        self.log.configure(yscrollcommand=scrollbar.set)
+        self.log.grid(row=0, column=0, sticky="nsew")
+        scrollbar.grid(row=0, column=1, sticky="ns")
+
+        preview_frame.rowconfigure(1, weight=1)
+        preview_frame.columnconfigure(0, weight=1)
+        self.image_list = tk.Listbox(preview_frame, height=6, exportselection=False)
+        self.image_list.grid(row=0, column=0, sticky="ew")
+        self.image_list.bind("<<ListboxSelect>>", self._show_selected_image)
+        self.preview = ttk.Label(preview_frame, text="После запуска здесь будут снимки с найденными людьми.", anchor="center")
+        self.preview.grid(row=1, column=0, sticky="nsew", pady=(8, 0))
+
+    @staticmethod
+    def _path_row(parent: ttk.LabelFrame, row: int, title: str, variable: tk.StringVar, command) -> None:
+        ttk.Label(parent, text=title).grid(row=row, column=0, sticky="w", pady=3)
+        ttk.Entry(parent, textvariable=variable).grid(row=row, column=1, columnspan=3, sticky="ew", padx=(8, 8), pady=3)
+        ttk.Button(parent, text="Обзор…", command=command).grid(row=row, column=4, sticky="e", pady=3)
+
+    def _choose_input(self) -> None:
+        path = filedialog.askdirectory(title="Выберите папку со снимками")
+        if path:
+            self.input_dir.set(path)
+
+    def _choose_weights(self) -> None:
+        path = filedialog.askopenfilename(
+            title="Выберите веса модели",
+            initialdir=str(ROOT / "weights"),
+            filetypes=(("Модели YOLO", "*.pt *.onnx"), ("Все файлы", "*.*")),
+        )
+        if path:
+            self.weights.set(path)
+
+    def _choose_output(self) -> None:
+        path = filedialog.askdirectory(title="Выберите папку для снимков с рамками")
+        if path:
+            self.output_dir.set(path)
+
+    def _choose_report(self) -> None:
+        path = filedialog.asksaveasfilename(
+            title="Куда сохранить CSV-отчёт", defaultextension=".csv",
+            filetypes=(("CSV", "*.csv"),), initialfile="report.csv",
+        )
+        if path:
+            self.report_path.set(path)
+
+    def _start(self) -> None:
+        """Проверяет настройки и запускает CLI в фоновом потоке."""
+        input_path = Path(self.input_dir.get()).expanduser()
+        weights_path = Path(self.weights.get()).expanduser()
+        output_path = Path(self.output_dir.get()).expanduser()
+        report_path = Path(self.report_path.get()).expanduser()
+        if not input_path.is_dir():
+            messagebox.showerror("Нет папки", "Выберите существующую папку со снимками.")
+            return
+        if not weights_path.is_file():
+            messagebox.showerror("Нет весов", "Укажите файл модели .pt или .onnx. Сначала нужно обучить модель.")
+            return
+        if not any(p.is_file() and p.suffix.lower() in IMAGE_EXTENSIONS for p in input_path.iterdir()):
+            messagebox.showerror("Нет снимков", "В выбранной папке нет файлов JPG, JPEG или PNG.")
+            return
+        try:
+            conf = float(self.confidence.get())
+            overlap = float(self.overlap.get())
+            tile_size = int(self.tile_size.get())
+        except ValueError:
+            messagebox.showerror("Проверьте настройки", "Уверенность и перекрытие должны быть числами, размер тайла — целым числом.")
+            return
+        if not 0 <= conf <= 1 or not 0 <= overlap < 1 or tile_size < 32:
+            messagebox.showerror("Проверьте настройки", "Уверенность: от 0 до 1; перекрытие: от 0 до 1; тайл: не меньше 32.")
+            return
+
+        command = [
+            sys.executable, "-u", str(ROOT / "src" / "detect.py"),
+            "--input", str(input_path.resolve()), "--weights", str(weights_path.resolve()),
+            "--conf", str(conf), "--tile-size", str(tile_size), "--overlap", str(overlap),
+            "--output-dir", str(output_path.resolve()), "--report", str(report_path.resolve()),
+        ]
+        if self.device.get() == "CPU" or (self.device.get() == "Авто" and weights_path.suffix.lower() == ".onnx"):
+            command.extend(("--device", "cpu"))
+        elif self.device.get() == "GPU 0":
+            command.extend(("--device", "0"))
+
+        self.started_at = time.time()
+        self.progress.configure(value=0)
+        self.image_list.delete(0, tk.END)
+        self.preview.configure(image="", text="Обработка…")
+        self.preview_image = None
+        self._write_log("\nЗапуск: " + " ".join(command) + "\n")
+        self.run_button.configure(state="disabled")
+        self.cancel_button.configure(state="normal")
+        self.worker = threading.Thread(target=self._run_process, args=(command,), daemon=True)
+        self.worker.start()
+
+    def _run_process(self, command: list[str]) -> None:
+        """Читает вывод детектора, не блокируя окно приложения."""
+        env = os.environ.copy()
+        env["PYTHONUNBUFFERED"] = "1"
+        try:
+            self.process = subprocess.Popen(
+                command, cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                text=True, encoding="utf-8", errors="replace", bufsize=1, env=env,
+            )
+            assert self.process.stdout is not None
+            for line in self.process.stdout:
+                self.events.put(("log", line))
+                if line.startswith("[") and "/" in line:
+                    try:
+                        progress = line[1:line.index("]")]
+                        done, total = (int(part) for part in progress.split("/", 1))
+                        self.events.put(("progress", (done, total)))
+                    except (ValueError, IndexError):
+                        pass
+            return_code = self.process.wait()
+            self.events.put(("finished", return_code))
+        except Exception as exc:  # Ошибку потока показываем в основном окне.
+            self.events.put(("error", str(exc)))
+        finally:
+            self.process = None
+
+    def _read_events(self) -> None:
+        """Обновляет журнал, индикатор и список изображений из очереди."""
+        try:
+            while True:
+                kind, value = self.events.get_nowait()
+                if kind == "log":
+                    self._write_log(str(value))
+                elif kind == "progress":
+                    done, total = value  # type: ignore[misc]
+                    self.progress.configure(maximum=total, value=done)
+                elif kind == "finished":
+                    self._finish(int(value))
+                elif kind == "error":
+                    self._write_log(f"\nОшибка запуска: {value}\n")
+                    self._finish(1)
+        except queue.Empty:
+            pass
+        self.root.after(100, self._read_events)
+
+    def _finish(self, return_code: int) -> None:
+        self.run_button.configure(state="normal")
+        self.cancel_button.configure(state="disabled")
+        if return_code == 0:
+            self._write_log("\nГотово. Снимки с найденными людьми показаны справа.\n")
+            self._load_results()
+        else:
+            self._write_log(f"\nОбработка завершилась с кодом {return_code}. Проверьте журнал выше.\n")
+
+    def _load_results(self) -> None:
+        """Показывает кадры, созданные в текущем запуске."""
+        folder = Path(self.output_dir.get()).expanduser()
+        if not folder.is_dir():
+            self.preview.configure(image="", text="Папка результатов не создана.")
+            return
+        images = sorted(
+            (p for p in folder.iterdir() if p.is_file() and p.suffix.lower() in IMAGE_EXTENSIONS
+             and p.stat().st_mtime >= self.started_at - 2),
+            key=lambda p: p.name.lower(),
+        )
+        self.current_images = images
+        for path in images:
+            self.image_list.insert(tk.END, path.name)
+        if images:
+            self.image_list.selection_set(0)
+            self._show_selected_image()
+        else:
+            self.preview.configure(image="", text="На снимках этого запуска люди не найдены.")
+
+    def _show_selected_image(self, _event=None) -> None:
+        """Загружает выбранный результат в область предпросмотра."""
+        selection = self.image_list.curselection()
+        if not selection:
+            return
+        image = cv2.imread(str(self.current_images[selection[0]]))
+        if image is None:
+            self.preview.configure(image="", text="Не удалось открыть изображение.")
+            return
+        height, width = image.shape[:2]
+        scale = min(1.0, 650 / width, 440 / height)
+        if scale < 1.0:
+            image = cv2.resize(image, (int(width * scale), int(height * scale)), interpolation=cv2.INTER_AREA)
+        success, png = cv2.imencode(".png", image)
+        if not success:
+            self.preview.configure(image="", text="Не удалось подготовить предпросмотр.")
+            return
+        encoded = base64.b64encode(png.tobytes()).decode("ascii")
+        self.preview_image = tk.PhotoImage(data=encoded)
+        self.preview.configure(image=self.preview_image, text="")
+
+    def _cancel(self) -> None:
+        """Останавливает запущенный процесс обработки."""
+        if self.process is not None and self.process.poll() is None:
+            self.process.terminate()
+            self._write_log("\nОстановка запрошена…\n")
+
+    def _write_log(self, text: str) -> None:
+        self.log.configure(state="normal")
+        self.log.insert(tk.END, text)
+        self.log.see(tk.END)
+        self.log.configure(state="disabled")
+
+    def _open_output(self) -> None:
+        path = Path(self.output_dir.get()).expanduser()
+        if not path.is_dir():
+            messagebox.showinfo("Папка пока пуста", "Сначала запустите обработку снимков.")
+            return
+        self._open_path(path)
+
+    def _open_report(self) -> None:
+        path = Path(self.report_path.get()).expanduser()
+        if not path.is_file():
+            messagebox.showinfo("Отчёт не найден", "Сначала запустите обработку снимков.")
+            return
+        self._open_path(path)
+
+    @staticmethod
+    def _open_path(path: Path) -> None:
+        """Открывает папку или CSV стандартной программой системы."""
+        try:
+            if hasattr(os, "startfile"):
+                os.startfile(str(path))  # type: ignore[attr-defined]
+            else:
+                import webbrowser
+                webbrowser.open(path.resolve().as_uri())
+        except OSError as exc:
+            messagebox.showerror("Не удалось открыть", str(exc))
+
+
+def main() -> None:
+    """Запускает оконное приложение."""
+    root = tk.Tk()
+    DetectionApp(root)
+    root.mainloop()
+
+
+if __name__ == "__main__":
+    main()
