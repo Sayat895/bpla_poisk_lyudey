@@ -25,8 +25,8 @@ class DetectionApp:
     def __init__(self, root: tk.Tk) -> None:
         self.root = root
         self.root.title("Поисковый отряд — поиск людей на снимках")
-        self.root.geometry("1120x760")
-        self.root.minsize(900, 650)
+        self.root.geometry("1240x820")
+        self.root.minsize(1020, 700)
 
         self.input_dir = tk.StringVar()
         self.weights = tk.StringVar(value=str(ROOT / "weights" / "best.pt"))
@@ -36,6 +36,7 @@ class DetectionApp:
         self.output_dir = tk.StringVar(value=str(ROOT / "output_images"))
         self.report_path = tk.StringVar(value=str(ROOT / "report.csv"))
         self.device = tk.StringVar(value="Авто")
+        self.intro_text = tk.StringVar(value="Выберите любое фото — программа обработает все снимки из той же папки.")
 
         self.events: queue.Queue[tuple[str, object]] = queue.Queue()
         self.process: subprocess.Popen[str] | None = None
@@ -49,47 +50,65 @@ class DetectionApp:
     def _build_ui(self) -> None:
         """Создаёт поля настройки, журнал и панель просмотра кадров."""
         style = ttk.Style()
-        if "vista" in style.theme_names():
-            style.theme_use("vista")
-        style.configure("Title.TLabel", font=("Segoe UI", 19, "bold"), foreground="#172b45")
-        style.configure("Hint.TLabel", font=("Segoe UI", 10), foreground="#5b6a7b")
-        style.configure("Run.TButton", font=("Segoe UI", 10, "bold"), padding=(12, 7))
+        style.theme_use("clam")
+        page, card, navy, ink, muted = "#F2F5F9", "#FFFFFF", "#172B45", "#24364B", "#66768A"
+        accent = "#F0643D"
+        self.root.configure(background=page)
+        style.configure("TFrame", background=page)
+        style.configure("Card.TFrame", background=card)
+        style.configure("TLabel", background=page, foreground=ink, font=("Segoe UI", 10))
+        style.configure("Card.TLabel", background=card, foreground=ink, font=("Segoe UI", 10))
+        style.configure("Hint.TLabel", background=page, foreground=muted, font=("Segoe UI", 10))
+        style.configure("Title.TLabel", background=navy, foreground="#FFFFFF", font=("Segoe UI", 22, "bold"))
+        style.configure("HeaderHint.TLabel", background=navy, foreground="#D0DCE9", font=("Segoe UI", 10))
+        style.configure("TLabelframe", background=card, bordercolor="#DCE4ED", relief="flat", borderwidth=1)
+        style.configure("TLabelframe.Label", background=card, foreground=navy, font=("Segoe UI", 10, "bold"))
+        style.configure("TEntry", fieldbackground="#FFFFFF", foreground=ink, padding=(7, 6), bordercolor="#CCD6E2")
+        style.configure("TCombobox", fieldbackground="#FFFFFF", foreground=ink, padding=(6, 5), arrowcolor=navy)
+        style.map("TCombobox", fieldbackground=[("readonly", "#FFFFFF")], foreground=[("readonly", ink)])
+        style.configure("TButton", background="#E8EDF3", foreground=navy, padding=(10, 7), font=("Segoe UI", 9, "bold"), borderwidth=0)
+        style.map("TButton", background=[("active", "#DCE5EF"), ("disabled", "#E8EDF3")])
+        style.configure("Run.TButton", background=accent, foreground="#FFFFFF", padding=(14, 9), font=("Segoe UI", 10, "bold"))
+        style.map("Run.TButton", background=[("active", "#D94F2C"), ("disabled", "#E8A08A")], foreground=[("disabled", "#FFFFFF")])
+        style.configure("Horizontal.TProgressbar", troughcolor="#DCE4ED", background=accent, bordercolor="#DCE4ED", lightcolor=accent, darkcolor=accent)
 
-        outer = ttk.Frame(self.root, padding=18)
+        outer = tk.Frame(self.root, bg=page, padx=18, pady=18)
         outer.pack(fill="both", expand=True)
         outer.columnconfigure(0, weight=1)
-        outer.rowconfigure(3, weight=1)
 
-        ttk.Label(outer, text="Поисковый отряд", style="Title.TLabel").grid(row=0, column=0, sticky="w")
-        ttk.Label(
-            outer,
-            text="Выберите снимки и веса модели. Результаты появятся здесь после обработки.",
-            style="Hint.TLabel",
-        ).grid(row=1, column=0, sticky="w", pady=(4, 14))
+        header = tk.Frame(outer, bg=navy, padx=18, pady=15)
+        header.grid(row=0, column=0, sticky="ew", pady=(0, 10))
+        tk.Frame(header, bg=accent, width=5).pack(side="left", fill="y", padx=(0, 14))
+        title_block = tk.Frame(header, bg=navy)
+        title_block.pack(side="left", fill="x", expand=True)
+        ttk.Label(title_block, text="Поисковый отряд", style="Title.TLabel").pack(anchor="w")
+        ttk.Label(title_block, text="Поиск людей на снимках с беспилотника", style="HeaderHint.TLabel").pack(anchor="w", pady=(3, 0))
+        ttk.Label(header, text="YOLO11s", style="HeaderHint.TLabel").pack(side="right", padx=8)
+        ttk.Label(outer, textvariable=self.intro_text, style="Hint.TLabel").grid(row=1, column=0, sticky="w", pady=(0, 9))
 
-        settings = ttk.LabelFrame(outer, text="Настройки обработки", padding=12)
+        settings = ttk.LabelFrame(outer, text="  ПАРАМЕТРЫ ОБРАБОТКИ  ", padding=12)
         settings.grid(row=2, column=0, sticky="ew")
         settings.columnconfigure(1, weight=1)
         settings.columnconfigure(3, weight=1)
-        self._path_row(settings, 0, "Папка со снимками", self.input_dir, self._choose_input)
+        self._path_row(settings, 0, "Папка со снимками", self.input_dir, self._choose_input, "Выбрать фото…")
         self._path_row(settings, 1, "Веса модели", self.weights, self._choose_weights)
         self._path_row(settings, 2, "Папка с результатом", self.output_dir, self._choose_output)
         self._path_row(settings, 3, "CSV-отчёт", self.report_path, self._choose_report)
 
-        ttk.Label(settings, text="Уверенность").grid(row=4, column=0, sticky="w", pady=(10, 0))
+        ttk.Label(settings, text="Уверенность", style="Card.TLabel").grid(row=4, column=0, sticky="w", pady=(10, 0))
         ttk.Entry(settings, textvariable=self.confidence, width=12).grid(row=4, column=1, sticky="w", pady=(10, 0))
-        ttk.Label(settings, text="Размер тайла").grid(row=4, column=2, sticky="w", padx=(16, 0), pady=(10, 0))
+        ttk.Label(settings, text="Размер тайла", style="Card.TLabel").grid(row=4, column=2, sticky="w", padx=(16, 0), pady=(10, 0))
         ttk.Entry(settings, textvariable=self.tile_size, width=12).grid(row=4, column=3, sticky="w", pady=(10, 0))
-        ttk.Label(settings, text="Перекрытие").grid(row=5, column=0, sticky="w", pady=(8, 0))
+        ttk.Label(settings, text="Перекрытие", style="Card.TLabel").grid(row=5, column=0, sticky="w", pady=(8, 0))
         ttk.Entry(settings, textvariable=self.overlap, width=12).grid(row=5, column=1, sticky="w", pady=(8, 0))
-        ttk.Label(settings, text="Устройство").grid(row=5, column=2, sticky="w", padx=(16, 0), pady=(8, 0))
+        ttk.Label(settings, text="Устройство", style="Card.TLabel").grid(row=5, column=2, sticky="w", padx=(16, 0), pady=(8, 0))
         ttk.Combobox(
             settings, textvariable=self.device, values=("Авто", "GPU 0", "CPU"),
             state="readonly", width=10,
         ).grid(row=5, column=3, sticky="w", pady=(8, 0))
 
         actions = ttk.Frame(outer)
-        actions.grid(row=3, column=0, sticky="ew", pady=(14, 8))
+        actions.grid(row=3, column=0, sticky="ew", pady=(10, 8))
         actions.columnconfigure(0, weight=1)
         self.run_button = ttk.Button(actions, text="Запустить поиск", style="Run.TButton", command=self._start)
         self.run_button.pack(side="left")
@@ -99,19 +118,21 @@ class DetectionApp:
         ttk.Button(actions, text="Открыть CSV", command=self._open_report).pack(side="right", padx=(0, 8))
 
         self.progress = ttk.Progressbar(outer, mode="determinate", maximum=100)
-        self.progress.grid(row=4, column=0, sticky="ew", pady=(0, 8))
+        self.progress.grid(row=4, column=0, sticky="ew", pady=(0, 10))
 
         body = ttk.Panedwindow(outer, orient="horizontal")
         body.grid(row=5, column=0, sticky="nsew")
         outer.rowconfigure(5, weight=1)
-        log_frame = ttk.LabelFrame(body, text="Ход обработки", padding=8)
-        preview_frame = ttk.LabelFrame(body, text="Найденные кадры", padding=8)
+        log_frame = ttk.LabelFrame(body, text="  ЖУРНАЛ  ", padding=10)
+        preview_frame = ttk.LabelFrame(body, text="  НАЙДЕННЫЕ ЛЮДИ  ", padding=10)
         body.add(log_frame, weight=3)
         body.add(preview_frame, weight=2)
 
         log_frame.rowconfigure(0, weight=1)
         log_frame.columnconfigure(0, weight=1)
-        self.log = tk.Text(log_frame, height=12, wrap="word", state="disabled", font=("Consolas", 9))
+        self.log = tk.Text(log_frame, height=12, wrap="word", state="disabled", font=("Cascadia Code", 9),
+                           bg="#111B2A", fg="#DCE7F5", insertbackground="#FFFFFF", relief="flat",
+                           padx=10, pady=9, highlightthickness=0)
         scrollbar = ttk.Scrollbar(log_frame, orient="vertical", command=self.log.yview)
         self.log.configure(yscrollcommand=scrollbar.set)
         self.log.grid(row=0, column=0, sticky="nsew")
@@ -119,22 +140,36 @@ class DetectionApp:
 
         preview_frame.rowconfigure(1, weight=1)
         preview_frame.columnconfigure(0, weight=1)
-        self.image_list = tk.Listbox(preview_frame, height=6, exportselection=False)
+        self.image_list = tk.Listbox(preview_frame, height=5, exportselection=False, font=("Segoe UI", 9),
+                                     bg="#F7F9FC", fg=ink, selectbackground=accent, selectforeground="#FFFFFF",
+                                     relief="flat", highlightthickness=1, highlightbackground="#DCE4ED")
         self.image_list.grid(row=0, column=0, sticky="ew")
         self.image_list.bind("<<ListboxSelect>>", self._show_selected_image)
-        self.preview = ttk.Label(preview_frame, text="После запуска здесь будут снимки с найденными людьми.", anchor="center")
+        self.preview = tk.Label(preview_frame, text="После запуска здесь появятся\nснимки с найденными людьми.",
+                                anchor="center", justify="center", bg="#EAF0F6", fg=muted,
+                                font=("Segoe UI", 10), padx=8, pady=8)
         self.preview.grid(row=1, column=0, sticky="nsew", pady=(8, 0))
 
     @staticmethod
-    def _path_row(parent: ttk.LabelFrame, row: int, title: str, variable: tk.StringVar, command) -> None:
-        ttk.Label(parent, text=title).grid(row=row, column=0, sticky="w", pady=3)
+    def _path_row(parent: ttk.LabelFrame, row: int, title: str, variable: tk.StringVar, command,
+                  button_text: str = "Обзор…") -> None:
+        ttk.Label(parent, text=title, style="Card.TLabel").grid(row=row, column=0, sticky="w", pady=3)
         ttk.Entry(parent, textvariable=variable).grid(row=row, column=1, columnspan=3, sticky="ew", padx=(8, 8), pady=3)
-        ttk.Button(parent, text="Обзор…", command=command).grid(row=row, column=4, sticky="e", pady=3)
+        ttk.Button(parent, text=button_text, command=command).grid(row=row, column=4, sticky="e", pady=3)
 
     def _choose_input(self) -> None:
-        path = filedialog.askdirectory(title="Выберите папку со снимками")
+        """Выбирает видимое фото, затем обрабатывает все снимки из его папки."""
+        initial_dir = self.input_dir.get() or str(ROOT / "SARD" / "images" / "test")
+        path = filedialog.askopenfilename(
+            title="Выберите любой снимок из нужной папки",
+            initialdir=initial_dir,
+            filetypes=(("Снимки", "*.jpg *.jpeg *.png"), ("Все файлы", "*.*")),
+        )
         if path:
-            self.input_dir.set(path)
+            folder = Path(path).parent
+            self.input_dir.set(str(folder))
+            count = sum(1 for item in folder.iterdir() if item.is_file() and item.suffix.lower() in IMAGE_EXTENSIONS)
+            self.intro_text.set(f"Папка выбрана: {folder}  ·  снимков: {count}  ·  будут обработаны все снимки в папке")
 
     def _choose_weights(self) -> None:
         path = filedialog.askopenfilename(
