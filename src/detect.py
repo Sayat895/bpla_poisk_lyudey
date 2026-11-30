@@ -55,7 +55,10 @@ def detect_image(model: YOLO, image: np.ndarray, tile_size: int, overlap: float,
                  device: str | None = None) -> tuple[np.ndarray, np.ndarray]:
     """Детектирует на кадре целиком или по тайлам; возвращает исходные координаты."""
     height, width = image.shape[:2]
-    use_tiles = width > 1280 or height > tile_size
+    # Модель обучена на целых кадрах SARD, уменьшенных до 640 px. Проверка на
+    # SARD показала, что тайлы 640 px ухудшают результат на Full HD из-за смены
+    # масштаба людей. Для Full HD сохраняем обучающий масштаб, а тайлим 2K+/4K.
+    use_tiles = width > 2560 or height > 1440
     windows: list[tuple[int, int, int, int]] = []
     if use_tiles:
         for y in axis_starts(height, tile_size, overlap):
@@ -118,7 +121,7 @@ def main() -> int:
     parser.add_argument("--input", type=Path, required=True, help="Папка с исходными снимками")
     parser.add_argument("--weights", type=Path, default=Path("weights/best.pt"), help="best.pt или best.onnx")
     parser.add_argument("--conf", type=float, default=0.5, help="Минимальная уверенность")
-    parser.add_argument("--tile-size", type=int, default=640, help="Размер квадратного тайла")
+    parser.add_argument("--tile-size", type=int, default=640, help="Размер тайла для кадров выше Full HD")
     parser.add_argument("--overlap", type=float, default=0.2, help="Перекрытие тайлов от 0 до <1")
     parser.add_argument("--output-dir", type=Path, default=Path("output_images"))
     parser.add_argument("--report", type=Path, default=Path("report.csv"))

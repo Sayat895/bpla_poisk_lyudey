@@ -37,6 +37,7 @@ class DetectionApp:
         self.report_path = tk.StringVar(value=str(ROOT / "report.csv"))
         self.device = tk.StringVar(value="Авто")
         self.intro_text = tk.StringVar(value="Выберите любое фото — программа обработает все снимки из той же папки.")
+        self.status_text = tk.StringVar(value="Готово к запуску")
 
         self.events: queue.Queue[tuple[str, object]] = queue.Queue()
         self.process: subprocess.Popen[str] | None = None
@@ -61,6 +62,7 @@ class DetectionApp:
         style.configure("Hint.TLabel", background=page, foreground=muted, font=("Segoe UI", 10))
         style.configure("Title.TLabel", background=navy, foreground="#FFFFFF", font=("Segoe UI", 22, "bold"))
         style.configure("HeaderHint.TLabel", background=navy, foreground="#D0DCE9", font=("Segoe UI", 10))
+        style.configure("Status.TLabel", background=page, foreground=muted, font=("Segoe UI", 9, "bold"))
         style.configure("TLabelframe", background=card, bordercolor="#DCE4ED", relief="flat", borderwidth=1)
         style.configure("TLabelframe.Label", background=card, foreground=navy, font=("Segoe UI", 10, "bold"))
         style.configure("TEntry", fieldbackground="#FFFFFF", foreground=ink, padding=(7, 6), bordercolor="#CCD6E2")
@@ -70,7 +72,7 @@ class DetectionApp:
         style.map("TButton", background=[("active", "#DCE5EF"), ("disabled", "#E8EDF3")])
         style.configure("Run.TButton", background=accent, foreground="#FFFFFF", padding=(14, 9), font=("Segoe UI", 10, "bold"))
         style.map("Run.TButton", background=[("active", "#D94F2C"), ("disabled", "#E8A08A")], foreground=[("disabled", "#FFFFFF")])
-        style.configure("Horizontal.TProgressbar", troughcolor="#DCE4ED", background=accent, bordercolor="#DCE4ED", lightcolor=accent, darkcolor=accent)
+        style.configure("Horizontal.TProgressbar", troughcolor="#DCE4ED", background=accent, bordercolor="#DCE4ED", lightcolor=accent, darkcolor=accent, thickness=7)
 
         outer = tk.Frame(self.root, bg=page, padx=18, pady=18)
         outer.pack(fill="both", expand=True)
@@ -114,6 +116,7 @@ class DetectionApp:
         self.run_button.pack(side="left")
         self.cancel_button = ttk.Button(actions, text="Остановить", command=self._cancel, state="disabled")
         self.cancel_button.pack(side="left", padx=(8, 0))
+        ttk.Label(actions, textvariable=self.status_text, style="Status.TLabel").pack(side="left", padx=(14, 0))
         ttk.Button(actions, text="Открыть папку с результатом", command=self._open_output).pack(side="right")
         ttk.Button(actions, text="Открыть CSV", command=self._open_report).pack(side="right", padx=(0, 8))
 
@@ -140,10 +143,13 @@ class DetectionApp:
 
         preview_frame.rowconfigure(1, weight=1)
         preview_frame.columnconfigure(0, weight=1)
-        self.image_list = tk.Listbox(preview_frame, height=5, exportselection=False, font=("Segoe UI", 9),
+        self.image_list = tk.Listbox(preview_frame, height=7, exportselection=False, font=("Segoe UI", 9),
                                      bg="#F7F9FC", fg=ink, selectbackground=accent, selectforeground="#FFFFFF",
                                      relief="flat", highlightthickness=1, highlightbackground="#DCE4ED")
+        self.image_scrollbar = ttk.Scrollbar(preview_frame, orient="vertical", command=self.image_list.yview)
+        self.image_list.configure(yscrollcommand=self.image_scrollbar.set)
         self.image_list.grid(row=0, column=0, sticky="ew")
+        self.image_scrollbar.grid(row=0, column=1, sticky="ns")
         self.image_list.bind("<<ListboxSelect>>", self._show_selected_image)
         self.preview = tk.Label(preview_frame, text="После запуска здесь появятся\nснимки с найденными людьми.",
                                 anchor="center", justify="center", bg="#EAF0F6", fg=muted,
@@ -232,10 +238,12 @@ class DetectionApp:
 
         self.started_at = time.time()
         self.progress.configure(value=0)
+        self.status_text.set("Обработка снимков…")
         self.image_list.delete(0, tk.END)
         self.preview.configure(image="", text="Обработка…")
         self.preview_image = None
-        self._write_log("\nЗапуск: " + " ".join(command) + "\n")
+        image_count = sum(1 for p in input_path.iterdir() if p.is_file() and p.suffix.lower() in IMAGE_EXTENSIONS)
+        self._write_log(f"\nПоиск запущен. Снимков в папке: {image_count}.\n")
         self.run_button.configure(state="disabled")
         self.cancel_button.configure(state="normal")
         self.worker = threading.Thread(target=self._run_process, args=(command,), daemon=True)
@@ -277,6 +285,7 @@ class DetectionApp:
                 elif kind == "progress":
                     done, total = value  # type: ignore[misc]
                     self.progress.configure(maximum=total, value=done)
+                    self.status_text.set(f"Обработано {done} из {total}")
                 elif kind == "finished":
                     self._finish(int(value))
                 elif kind == "error":
@@ -290,9 +299,13 @@ class DetectionApp:
         self.run_button.configure(state="normal")
         self.cancel_button.configure(state="disabled")
         if return_code == 0:
-            self._write_log("\nГотово. Снимки с найденными людьми показаны справа.\n")
             self._load_results()
+            found = len(getattr(self, "current_images", []))
+            self.progress.configure(value=0)
+            self.status_text.set(f"Готово · кадры с людьми: {found}")
+            self._write_log(f"\nГотово. Кадры с людьми: {found}.\n")
         else:
+            self.status_text.set("Обработка прервана или завершилась с ошибкой")
             self._write_log(f"\nОбработка завершилась с кодом {return_code}. Проверьте журнал выше.\n")
 
     def _load_results(self) -> None:
@@ -340,6 +353,7 @@ class DetectionApp:
         """Останавливает запущенный процесс обработки."""
         if self.process is not None and self.process.poll() is None:
             self.process.terminate()
+            self.status_text.set("Останавливаю обработку…")
             self._write_log("\nОстановка запрошена…\n")
 
     def _write_log(self, text: str) -> None:
