@@ -25,8 +25,8 @@ class DetectionApp:
     def __init__(self, root: tk.Tk) -> None:
         self.root = root
         self.root.title("Поисковый отряд — поиск людей на снимках")
-        self.root.geometry("1240x820")
-        self.root.minsize(1020, 700)
+        self.root.geometry("1180x760")
+        self.root.minsize(960, 640)
 
         self.input_dir = tk.StringVar()
         self.weights = tk.StringVar(value=str(ROOT / "weights" / "best.pt"))
@@ -44,6 +44,7 @@ class DetectionApp:
         self.worker: threading.Thread | None = None
         self.started_at = 0.0
         self.preview_image: tk.PhotoImage | None = None
+        self.preview_array = None
 
         self._build_ui()
         self.root.after(100, self._read_events)
@@ -122,6 +123,7 @@ class DetectionApp:
 
         self.progress = ttk.Progressbar(outer, mode="determinate", maximum=100)
         self.progress.grid(row=4, column=0, sticky="ew", pady=(0, 10))
+        self.progress.grid_remove()
 
         body = ttk.Panedwindow(outer, orient="horizontal")
         body.grid(row=5, column=0, sticky="nsew")
@@ -141,20 +143,18 @@ class DetectionApp:
         self.log.grid(row=0, column=0, sticky="nsew")
         scrollbar.grid(row=0, column=1, sticky="ns")
 
-        preview_frame.rowconfigure(1, weight=1)
+        preview_frame.rowconfigure(2, weight=1)
         preview_frame.columnconfigure(0, weight=1)
-        self.image_list = tk.Listbox(preview_frame, height=7, exportselection=False, font=("Segoe UI", 9),
-                                     bg="#F7F9FC", fg=ink, selectbackground=accent, selectforeground="#FFFFFF",
-                                     relief="flat", highlightthickness=1, highlightbackground="#DCE4ED")
-        self.image_scrollbar = ttk.Scrollbar(preview_frame, orient="vertical", command=self.image_list.yview)
-        self.image_list.configure(yscrollcommand=self.image_scrollbar.set)
-        self.image_list.grid(row=0, column=0, sticky="ew")
-        self.image_scrollbar.grid(row=0, column=1, sticky="ns")
-        self.image_list.bind("<<ListboxSelect>>", self._show_selected_image)
+        ttk.Label(preview_frame, text="Выберите кадр для просмотра", style="Card.TLabel").grid(row=0, column=0, sticky="w", pady=(0, 6))
+        self.selected_image = tk.StringVar()
+        self.image_picker = ttk.Combobox(preview_frame, textvariable=self.selected_image, state="readonly")
+        self.image_picker.grid(row=1, column=0, sticky="ew")
+        self.image_picker.bind("<<ComboboxSelected>>", self._show_selected_image)
         self.preview = tk.Label(preview_frame, text="После запуска здесь появятся\nснимки с найденными людьми.",
                                 anchor="center", justify="center", bg="#EAF0F6", fg=muted,
                                 font=("Segoe UI", 10), padx=8, pady=8)
-        self.preview.grid(row=1, column=0, sticky="nsew", pady=(8, 0))
+        self.preview.grid(row=2, column=0, sticky="nsew", pady=(8, 0))
+        self.preview.bind("<Configure>", self._resize_preview)
 
     @staticmethod
     def _path_row(parent: ttk.LabelFrame, row: int, title: str, variable: tk.StringVar, command,
@@ -238,8 +238,10 @@ class DetectionApp:
 
         self.started_at = time.time()
         self.progress.configure(value=0)
+        self.progress.grid()
         self.status_text.set("Обработка снимков…")
-        self.image_list.delete(0, tk.END)
+        self.image_picker.configure(values=())
+        self.selected_image.set("")
         self.preview.configure(image="", text="Обработка…")
         self.preview_image = None
         image_count = sum(1 for p in input_path.iterdir() if p.is_file() and p.suffix.lower() in IMAGE_EXTENSIONS)
@@ -301,10 +303,11 @@ class DetectionApp:
         if return_code == 0:
             self._load_results()
             found = len(getattr(self, "current_images", []))
-            self.progress.configure(value=0)
+            self.progress.grid_remove()
             self.status_text.set(f"Готово · кадры с людьми: {found}")
             self._write_log(f"\nГотово. Кадры с людьми: {found}.\n")
         else:
+            self.progress.grid_remove()
             self.status_text.set("Обработка прервана или завершилась с ошибкой")
             self._write_log(f"\nОбработка завершилась с кодом {return_code}. Проверьте журнал выше.\n")
 
@@ -320,27 +323,46 @@ class DetectionApp:
             key=lambda p: p.name.lower(),
         )
         self.current_images = images
-        for path in images:
-            self.image_list.insert(tk.END, path.name)
         if images:
-            self.image_list.selection_set(0)
+            self.image_picker.configure(values=tuple(path.name for path in images))
+            self.image_picker.current(0)
             self._show_selected_image()
         else:
+            self.preview_array = None
             self.preview.configure(image="", text="На снимках этого запуска люди не найдены.")
 
     def _show_selected_image(self, _event=None) -> None:
         """Загружает выбранный результат в область предпросмотра."""
-        selection = self.image_list.curselection()
-        if not selection:
+        index = self.image_picker.current()
+        if index < 0 or index >= len(getattr(self, "current_images", [])):
             return
-        image = cv2.imread(str(self.current_images[selection[0]]))
+        image = cv2.imread(str(self.current_images[index]))
         if image is None:
+            self.preview_array = None
             self.preview.configure(image="", text="Не удалось открыть изображение.")
             return
-        height, width = image.shape[:2]
-        scale = min(1.0, 650 / width, 440 / height)
+        self.preview_array = image
+        self._render_preview()
+
+    def _resize_preview(self, _event=None) -> None:
+        """Повторно вписывает кадр, если пользователь изменил размер окна."""
+        if self.preview_array is not None:
+            self._render_preview()
+
+    def _render_preview(self) -> None:
+        """Уменьшает снимок до реального размера области предпросмотра."""
+        if self.preview_array is None:
+            return
+        available_width = self.preview.winfo_width() - 20
+        available_height = self.preview.winfo_height() - 20
+        if available_width < 50 or available_height < 50:
+            return
+        height, width = self.preview_array.shape[:2]
+        scale = min(1.0, available_width / width, available_height / height)
         if scale < 1.0:
-            image = cv2.resize(image, (int(width * scale), int(height * scale)), interpolation=cv2.INTER_AREA)
+            image = cv2.resize(self.preview_array, (int(width * scale), int(height * scale)), interpolation=cv2.INTER_AREA)
+        else:
+            image = self.preview_array
         success, png = cv2.imencode(".png", image)
         if not success:
             self.preview.configure(image="", text="Не удалось подготовить предпросмотр.")
